@@ -2246,15 +2246,13 @@ defmodule Polaris.UpdatesTest do
       assert {init_fn, update_fn} = trace(nesterov: true) |> accumulate_gradients(2)
       params = %{a: Nx.tensor([1.0, 2.0])}
 
-      updates = %{a: Nx.tensor([1.0, 1.0])}
-
       {%{gradient_state: %{a: init_gradient_state}}, %{trace: init_trace}} =
         state = init_fn.(params)
 
       assert_all_close(init_gradient_state, Nx.tensor([0.0, 0.0]))
 
       # accumulate once
-      assert {new_updates, new_state} = update_fn.(updates, state, params)
+      assert {new_updates, new_state} = update_fn.(%{a: Nx.tensor([1.0, 3.0])}, state, params)
       assert %{a: a_updates_1} = new_updates
 
       assert {%{step: step, gradient_state: %{a: gradient_state}}, %{trace: new_trace}} =
@@ -2262,32 +2260,120 @@ defmodule Polaris.UpdatesTest do
 
       assert_all_close(a_updates_1, Nx.tensor([0.0, 0.0]))
       assert_all_close(step, Nx.tensor(1))
-      assert_all_close(gradient_state, Nx.tensor([1.0, 1.0]))
+      assert_all_close(gradient_state, Nx.tensor([1.0, 3.0]))
       assert_all_close(init_trace.a, new_trace.a)
 
-      # accumulate twice
-      assert {new_updates, new_state} = update_fn.(updates, new_state, params)
+      # now update with the mean of both gradients, [2.0, 4.0]
+      assert {new_updates, new_state} = update_fn.(%{a: Nx.tensor([3.0, 5.0])}, new_state, params)
       assert %{a: a_updates_2} = new_updates
 
       assert {%{step: step, gradient_state: %{a: gradient_state}}, %{trace: new_trace}} =
                new_state
 
-      assert_all_close(a_updates_2, Nx.tensor([0.0, 0.0]))
-      assert_all_close(step, Nx.tensor(2))
-      assert_all_close(gradient_state, Nx.tensor([2.0, 2.0]))
-      assert_all_close(init_trace.a, new_trace.a)
+      {parent_init_fn, parent_update_fn} = trace(nesterov: true)
 
-      # now update
-      assert {new_updates, new_state} = update_fn.(updates, new_state, params)
-      assert %{a: a_updates_3} = new_updates
+      {%{a: expected_updates}, {%{trace: %{a: expected_trace}}}} =
+        parent_update_fn.(%{a: Nx.tensor([2.0, 4.0])}, parent_init_fn.(params), params)
 
-      assert {%{step: step, gradient_state: %{a: gradient_state}}, %{trace: new_trace}} =
-               new_state
-
-      assert_all_close(a_updates_3, Nx.tensor([0.95, 0.95]))
+      assert_all_close(a_updates_2, expected_updates)
       assert_all_close(step, Nx.tensor(0))
       assert_all_close(gradient_state, Nx.tensor([0.0, 0.0]))
-      assert_all_close(new_trace.a, Nx.tensor([0.5, 0.5]))
+      assert_all_close(new_trace.a, expected_trace)
+    end
+
+    test "applies the mean of all gradients on every n-th step" do
+      steps = 3
+      assert {init_fn, update_fn} = scale(-1.0) |> accumulate_gradients(steps)
+      params = %{a: Nx.tensor([0.0, 0.0])}
+
+      gradients =
+        for k <- 1..(3 * steps) do
+          %{a: Nx.tensor([k * 1.0, k * k * 1.0])}
+        end
+
+      {_, state, results} =
+        Enum.reduce(gradients, {1, init_fn.(params), []}, fn gradient, {index, state, results} ->
+          {updates, state} = update_fn.(gradient, state, params)
+          {index + 1, state, [{index, updates, state} | results]}
+        end)
+
+      assert {%{step: step, gradient_state: %{a: gradient_state}}} = state
+      assert_all_close(step, Nx.tensor(0))
+      assert_all_close(gradient_state, Nx.tensor([0.0, 0.0]))
+
+      results = results |> Enum.reverse() |> Map.new(fn {i, u, s} -> {i, {u, s}} end)
+
+      # Each cycle has the gradients of all of its steps. The expected sums are
+      # for the steps 1..3 (1 + 2 + 3, 1 + 4 + 9), 4..6, and 7..9.
+      expected_sums = [[6.0, 14.0], [15.0, 77.0], [24.0, 194.0]]
+
+      for {cycle_sum, cycle} <- Enum.with_index(expected_sums) do
+        first = cycle * steps + 1
+        expected_mean = Nx.divide(Nx.tensor(cycle_sum), steps)
+
+        # The steps before the n-th step return zero and keep the sum.
+        for offset <- 0..(steps - 2) do
+          {%{a: updates}, {%{step: step, gradient_state: %{a: gradient_state}}}} =
+            results[first + offset]
+
+          partial_sum =
+            gradients
+            |> Enum.slice(cycle * steps, offset + 1)
+            |> Enum.map(& &1.a)
+            |> Enum.reduce(&Nx.add/2)
+
+          assert_all_close(updates, Nx.tensor([0.0, 0.0]))
+          assert_all_close(step, Nx.tensor(offset + 1))
+          assert_all_close(gradient_state, partial_sum)
+        end
+
+        # The n-th step returns the negative mean of the gradients of the cycle.
+        {%{a: updates}, {%{step: step, gradient_state: %{a: gradient_state}}}} =
+          results[first + steps - 1]
+
+        assert_all_close(updates, Nx.negate(expected_mean))
+        assert_all_close(step, Nx.tensor(0))
+        assert_all_close(gradient_state, Nx.tensor([0.0, 0.0]))
+      end
+    end
+
+    test "applies every gradient when the number of steps is 1" do
+      assert {init_fn, update_fn} = scale(-2.0) |> accumulate_gradients(1)
+      params = %{a: Nx.tensor([0.0, 0.0])}
+      state = init_fn.(params)
+
+      assert {%{a: updates_1}, state} = update_fn.(%{a: Nx.tensor([1.0, 2.0])}, state, params)
+      assert {%{a: updates_2}, _state} = update_fn.(%{a: Nx.tensor([3.0, 4.0])}, state, params)
+
+      assert_all_close(updates_1, Nx.tensor([-2.0, -4.0]))
+      assert_all_close(updates_2, Nx.tensor([-6.0, -8.0]))
+    end
+
+    test "updates the state of the parent only on every n-th step" do
+      assert {init_fn, update_fn} =
+               scale_by_schedule(fn count -> Nx.add(count, 1) end) |> accumulate_gradients(2)
+
+      params = %{a: Nx.tensor([0.0])}
+      updates = %{a: Nx.tensor([1.0])}
+
+      {_, %{count: count}} = state = init_fn.(params)
+      assert_all_close(count, Nx.tensor(0))
+
+      {%{a: updates_1}, state} = update_fn.(updates, state, params)
+      assert {_, %{count: count}} = state
+      assert_all_close(updates_1, Nx.tensor([0.0]))
+      assert_all_close(count, Nx.tensor(0))
+
+      {%{a: updates_2}, state} = update_fn.(updates, state, params)
+      assert {_, %{count: count}} = state
+      assert_all_close(updates_2, Nx.tensor([1.0]))
+      assert_all_close(count, Nx.tensor(1))
+
+      {_, state} = update_fn.(updates, state, params)
+      {%{a: updates_4}, state} = update_fn.(updates, state, params)
+      assert {_, %{count: count}} = state
+      assert_all_close(updates_4, Nx.tensor([2.0]))
+      assert_all_close(count, Nx.tensor(2))
     end
   end
 end

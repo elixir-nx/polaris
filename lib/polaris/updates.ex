@@ -957,17 +957,16 @@ defmodule Polaris.Updates do
 
     max_steps = opts[:steps]
 
-    if Nx.greater_equal(step, max_steps) do
-      updates = deep_new(updates, &Nx.divide(&1, step))
-      {updates, new_parent_state} = parent_apply_fn.(updates, parent_state, params)
+    new_gradient_state = deep_merge(updates, gradient_state, &Nx.add/2)
+    new_step = Nx.add(step, 1)
+
+    if Nx.greater_equal(new_step, max_steps) do
+      mean_updates = deep_new(new_gradient_state, &Nx.divide(&1, new_step))
+      {updates, new_parent_state} = parent_apply_fn.(mean_updates, parent_state, params)
       new_this_state = %{gradient_state: zeros_like(params), step: Nx.tensor(0)}
       {updates, tuple_insert_at(new_parent_state, 0, new_this_state)}
     else
-      new_this_state = %{
-        gradient_state: deep_merge(updates, gradient_state, &Nx.add/2),
-        step: Nx.add(step, 1)
-      }
-
+      new_this_state = %{gradient_state: new_gradient_state, step: new_step}
       {zeros_like(updates), tuple_insert_at(parent_state, 0, new_this_state)}
     end
   end
