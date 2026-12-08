@@ -1033,14 +1033,20 @@ defmodule Polaris.Updates do
   end
 
   @doc """
+  Applies updates to params.
+  """
+  defn apply_updates(params, updates) do
+    deep_merge(params, updates, fn x, u ->
+      Nx.add(x, Nx.as_type(u, Nx.type(x)))
+    end)
+  end
+
+  @doc """
   Applies updates to params and updates state parameters with
   given state map.
   """
-  defn apply_updates(params, updates, state \\ nil) do
-    new_params =
-      deep_merge(params, updates, fn x, u ->
-        Nx.add(x, Nx.as_type(u, Nx.type(x)))
-      end)
+  defn apply_updates(params, updates, state) do
+    new_params = apply_updates(params, updates)
 
     merge_state(new_params, state)
   end

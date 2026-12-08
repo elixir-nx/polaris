@@ -2290,4 +2290,78 @@ defmodule Polaris.UpdatesTest do
       assert_all_close(new_trace.a, Nx.tensor([0.5, 0.5]))
     end
   end
+
+  describe "apply_updates" do
+    defn apply_updates_in_defn(params, updates), do: apply_updates(params, updates)
+
+    defn apply_updates_with_state_in_defn(params, updates, state),
+      do: apply_updates(params, updates, state)
+
+    test "adds updates to params outside defn" do
+      params = %{a: Nx.tensor([1.0, 2.0]), b: %{c: Nx.tensor([3.0])}}
+      updates = %{a: Nx.tensor([0.5, -0.5]), b: %{c: Nx.tensor([1.0])}}
+
+      assert %{a: a, b: %{c: c}} = apply_updates(params, updates)
+      assert_all_close(a, Nx.tensor([1.5, 1.5]))
+      assert_all_close(c, Nx.tensor([4.0]))
+    end
+
+    test "adds updates to params inside defn" do
+      params = %{a: Nx.tensor([1.0, 2.0]), b: %{c: Nx.tensor([3.0])}}
+      updates = %{a: Nx.tensor([0.5, -0.5]), b: %{c: Nx.tensor([1.0])}}
+
+      assert %{a: a, b: %{c: c}} = apply_updates_in_defn(params, updates)
+      assert_all_close(a, Nx.tensor([1.5, 1.5]))
+      assert_all_close(c, Nx.tensor([4.0]))
+    end
+
+    test "casts updates to the params type" do
+      params = %{a: Nx.tensor([1, 2], type: :s32)}
+      updates = %{a: Nx.tensor([1.0, 1.0], type: :f32)}
+
+      assert %{a: a} = apply_updates(params, updates)
+      assert Nx.type(a) == {:s, 32}
+      assert_all_close(a, Nx.tensor([2, 3]))
+    end
+
+    test "works with tuple params and updates" do
+      params = {Nx.tensor([1.0]), Nx.tensor([2.0])}
+      updates = {Nx.tensor([1.0]), Nx.tensor([1.0])}
+
+      assert {a, b} = apply_updates(params, updates)
+      assert_all_close(a, Nx.tensor([2.0]))
+      assert_all_close(b, Nx.tensor([3.0]))
+    end
+
+    test "merges state outside defn" do
+      params = %{a: Nx.tensor([1.0, 2.0]), b: %{c: Nx.tensor([3.0]), d: Nx.tensor([4.0])}}
+      updates = %{a: Nx.tensor([1.0, 1.0]), b: %{c: Nx.tensor([1.0]), d: Nx.tensor([1.0])}}
+      state = %{b: %{c: Nx.tensor([10.0])}}
+
+      assert %{a: a, b: %{c: c, d: d}} = apply_updates(params, updates, state)
+      assert_all_close(a, Nx.tensor([2.0, 3.0]))
+      assert_all_close(c, Nx.tensor([10.0]))
+      assert_all_close(d, Nx.tensor([5.0]))
+    end
+
+    test "merges state inside defn" do
+      params = %{a: Nx.tensor([1.0, 2.0]), b: %{c: Nx.tensor([3.0]), d: Nx.tensor([4.0])}}
+      updates = %{a: Nx.tensor([1.0, 1.0]), b: %{c: Nx.tensor([1.0]), d: Nx.tensor([1.0])}}
+      state = %{b: %{c: Nx.tensor([10.0])}}
+
+      assert %{a: a, b: %{c: c, d: d}} = apply_updates_with_state_in_defn(params, updates, state)
+      assert_all_close(a, Nx.tensor([2.0, 3.0]))
+      assert_all_close(c, Nx.tensor([10.0]))
+      assert_all_close(d, Nx.tensor([5.0]))
+    end
+
+    test "3-arity with empty state matches 2-arity" do
+      params = %{a: Nx.tensor([1.0, 2.0])}
+      updates = %{a: Nx.tensor([1.0, 1.0])}
+
+      assert %{a: with_state} = apply_updates(params, updates, %{})
+      assert %{a: without_state} = apply_updates(params, updates)
+      assert_all_close(with_state, without_state)
+    end
+  end
 end
