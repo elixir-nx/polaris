@@ -1,0 +1,156 @@
+# Polaris without Axon
+
+```elixir
+Mix.install([
+  {:nx, "~> 1.0"},
+  {:polaris, "~> 0.2"}
+])
+```
+
+## Introduction
+
+Polaris is a library of optimizers for Nx. It does not need Axon. This guide shows how to train a model with only Nx and Polaris.
+
+The model is a linear model. The goal is to find the weights that fit a small set of data. This type of problem is a least-squares problem.
+
+## The optimizer
+
+Polaris describes an optimizer as a tuple of two functions:
+
+<!-- livebook:{"force_markdown":true} -->
+
+```elixir
+{init_fn, update_fn}
+```
+
+* `init_fn` takes the parameters of the model. It returns the state of the optimizer.
+* `update_fn` takes the gradients, the state, and the parameters. It returns the updates and the new state.
+
+An update has the same structure as the parameters. The new parameters are the sum of the parameters and the updates.
+
+Each function in `Polaris.Optimizers` makes an optimizer. Each function takes a keyword list. The option `:learning_rate` sets the learning rate.
+
+```elixir
+{init_fn, update_fn} = Polaris.Optimizers.adam(learning_rate: 0.1)
+```
+
+## The data and the loss
+
+The data has 32 rows and three columns. The target `y` is a weighted sum of the columns of `x`. The weights are `1.0`, `2.0`, and `3.0`.
+
+The parameters are a map of tensors. The model starts with weights of zero. The optimizer must find the weights `1.0`, `2.0`, and `3.0`.
+
+```elixir
+key = Nx.Random.key(42)
+{x, _key} = Nx.Random.uniform(key, shape: {32, 3})
+y = Nx.dot(x, Nx.tensor([1.0, 2.0, 3.0]))
+
+params = %{"w" => Nx.broadcast(0.0, {3})}
+```
+
+The module `Fit` has the loss function and one training step. The loss is the mean of the squared error.
+
+The function `step/5` does four things:
+
+* It finds the gradients of the loss with `grad/2`.
+* It calls `update_fn` to get the updates and the new state.
+* It adds the updates to the parameters with `Polaris.Updates.apply_updates/2`.
+* It returns the new parameters and the new state.
+
+`step/5` is a `defn` function. `Polaris.Updates.apply_updates/2` works inside `defn`.
+
+Outside of `defn`, call `Polaris.Updates.apply_updates/3` with an empty map as the third argument.
+
+```elixir
+defmodule Fit do
+  import Nx.Defn
+
+  defn loss(params, x, y) do
+    Nx.mean((Nx.dot(x, params["w"]) - y) ** 2)
+  end
+
+  defn step(params, state, x, y, update_fn) do
+    gradients = grad(params, &loss(&1, x, y))
+    {updates, state} = update_fn.(gradients, state, params)
+    {Polaris.Updates.apply_updates(params, updates), state}
+  end
+end
+```
+
+## The state of the optimizer
+
+Call `init_fn` with the parameters to get the initial state.
+
+```elixir
+state = init_fn.(params)
+```
+
+The state is a tuple. It has one element for each update transformation in the optimizer. The element of the last transformation is the first element of the tuple.
+
+The Adam optimizer has two transformations. The first element of the tuple holds the learning rate, as a negative number. The second element holds the step count and the two moments of the gradients.
+
+```elixir
+{%{scale: scale}, %{count: count, mu: mu, nu: nu}} = state
+{scale, count, mu, nu}
+```
+
+## The training loop
+
+The function `train` runs the training loop. It takes an optimizer and a number of steps. It returns the new parameters.
+
+```elixir
+train = fn {init_fn, update_fn}, steps ->
+  state = init_fn.(params)
+
+  {params, _state} =
+    Enum.reduce(1..steps, {params, state}, fn _, {params, state} ->
+      Fit.step(params, state, x, y, update_fn)
+    end)
+
+  params
+end
+```
+
+Run `train` with the Adam optimizer for 500 steps. The weights come close to `1.0`, `2.0`, and `3.0`.
+
+```elixir
+trained = train.(Polaris.Optimizers.adam(learning_rate: 0.1), 500)
+trained["w"]
+```
+
+The loss is now close to zero.
+
+```elixir
+Fit.loss(trained, x, y)
+```
+
+## Other optimizers
+
+To use a different algorithm, change the function that makes the optimizer. The rest of the code stays the same.
+
+Each optimizer has a different default learning rate. A good learning rate for one optimizer can be too large or too small for another optimizer. Read the documentation of the optimizer to see the default value.
+
+The next cell trains the same model with three optimizers. It shows the loss of each optimizer after 500 steps.
+
+Adam and SGD reach a loss that is close to zero. RMSProp stops at a larger loss with this learning rate.
+
+```elixir
+optimizers = [
+  adam: Polaris.Optimizers.adam(learning_rate: 0.1),
+  sgd: Polaris.Optimizers.sgd(learning_rate: 0.1),
+  rmsprop: Polaris.Optimizers.rmsprop(learning_rate: 0.1)
+]
+
+for {name, optimizer} <- optimizers do
+  trained = train.(optimizer, 500)
+  {name, Nx.to_number(Fit.loss(trained, x, y))}
+end
+```
+
+The list of optimizers in `Polaris.Optimizers` has ten functions, from `adabelief/1` to `yogi/1`.
+
+## Next steps
+
+The guide [Compose updates and schedules](compose_updates_and_schedules.livemd) shows how to build a new optimizer from update transformations.
+
+The guide [Polaris with Axon](polaris_with_axon.livemd) shows how to use a Polaris optimizer in an Axon training loop.

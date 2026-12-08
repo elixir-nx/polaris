@@ -1,0 +1,229 @@
+# Compose updates and schedules
+
+```elixir
+Mix.install([
+  {:nx, "~> 1.0"},
+  {:polaris, "~> 0.2"}
+])
+```
+
+## Introduction
+
+Every optimizer in Polaris is a chain of small update transformations. Each transformation changes the updates in one way. The module `Polaris.Updates` has these transformations.
+
+This guide shows how to do three things:
+
+* Join transformations in a chain.
+* Change the learning rate with a schedule.
+* Write a new transformation.
+
+The guide [Polaris without Axon](polaris_without_axon.livemd) explains the basic terms.
+
+The next cell makes the data and the training code. They are similar to the code in the first guide.
+
+```elixir
+defmodule Fit do
+  import Nx.Defn
+
+  defn loss(params, x, y) do
+    Nx.mean((Nx.dot(x, params["w"]) - y) ** 2)
+  end
+
+  defn step(params, state, x, y, update_fn) do
+    gradients = grad(params, &loss(&1, x, y))
+    {updates, state} = update_fn.(gradients, state, params)
+    {Polaris.Updates.apply_updates(params, updates), state}
+  end
+
+  def train({init_fn, update_fn}, params, x, y, steps) do
+    state = init_fn.(params)
+
+    Enum.reduce(1..steps, {params, state}, fn _, {params, state} ->
+      step(params, state, x, y, update_fn)
+    end)
+  end
+end
+
+key = Nx.Random.key(42)
+{x, _key} = Nx.Random.uniform(key, shape: {32, 3})
+y = Nx.dot(x, Nx.tensor([1.0, 2.0, 3.0]))
+params = %{"w" => Nx.broadcast(0.0, {3})}
+```
+
+## Chains of transformations
+
+Each function in `Polaris.Updates` returns a tuple `{init_fn, update_fn}`. The first argument of the function is an optional parent. The parent is a tuple that came from an earlier transformation.
+
+The pipe operator joins the transformations in a chain. The first transformation in the chain runs first. Each transformation gets the updates from the transformation before it.
+
+The next cell makes a chain of five transformations:
+
+* `clip_by_global_norm/1` limits the norm of all the gradients to `1.0`.
+* `scale_by_adam/1` changes the gradients to Adam updates.
+* `add_decayed_weights/1` adds a small part of each weight to the update. This is weight decay.
+* `scale_by_schedule/2` multiplies the update by the value of a schedule.
+* `scale/2` multiplies the update by `-1.0`. The new parameters then move against the gradient.
+
+```elixir
+optimizer =
+  Polaris.Updates.clip_by_global_norm(max_norm: 1.0)
+  |> Polaris.Updates.scale_by_adam()
+  |> Polaris.Updates.add_decayed_weights(decay: 1.0e-4)
+  |> Polaris.Updates.scale_by_schedule(Polaris.Schedules.cosine_decay(0.1, decay_steps: 500))
+  |> Polaris.Updates.scale(-1.0)
+```
+
+Train the model with this optimizer for 500 steps. The loss gets close to zero.
+
+```elixir
+{trained, state} = Fit.train(optimizer, params, x, y, 500)
+{Fit.loss(trained, x, y), trained["w"]}
+```
+
+The state of the chain is a tuple with one element for each stateful transformation. The schedule keeps a step count in its element of the tuple.
+
+```elixir
+state
+```
+
+The function `Polaris.Updates.compose/2` joins two complete optimizers. It runs the first optimizer, and then it runs the second optimizer on the result.
+
+## Schedules
+
+A schedule is a function. It takes the step count and returns a number. A schedule is the usual way to make the learning rate smaller during training.
+
+The module `Polaris.Schedules` has five schedules: `constant/2`, `linear_decay/2`, `exponential_decay/2`, `cosine_decay/2`, and `polynomial_decay/2`. Each function takes the initial value and a keyword list of options. Each function returns a schedule.
+
+The next cell makes a cosine schedule that starts at `0.1`. It shows the value of the schedule at five steps.
+
+```elixir
+schedule = Polaris.Schedules.cosine_decay(0.1, decay_steps: 100)
+
+for step <- [0, 25, 50, 75, 100] do
+  {step, Nx.to_number(schedule.(step))}
+end
+```
+
+The linear schedule has an option for warmup. During the warmup steps, the value rises from zero to the initial value. After the warmup, the value falls to zero.
+
+```elixir
+schedule = Polaris.Schedules.linear_decay(0.1, warmup: 10, steps: 50)
+
+for step <- [0, 5, 10, 30, 50] do
+  {step, Nx.to_number(schedule.(step))}
+end
+```
+
+Each function in `Polaris.Optimizers` accepts a schedule as the value of `:learning_rate`. The optimizer calls the schedule once for each update. The step count is the number of updates, not the number of epochs.
+
+```elixir
+optimizer = Polaris.Optimizers.sgd(learning_rate: Polaris.Schedules.cosine_decay(0.3, decay_steps: 500))
+
+{trained, _state} = Fit.train(optimizer, params, x, y, 500)
+Fit.loss(trained, x, y)
+```
+
+## Gradient accumulation
+
+The function `Polaris.Updates.accumulate_gradients/2` wraps an optimizer. It adds the gradients of several steps before it changes the parameters. This gives the effect of a larger batch.
+
+The function takes an optimizer and a number of steps. In the next cell, the number of steps is `3`. For the first three calls, the update is zero and the parameters do not change. The fourth call applies the mean of the first three gradients.
+
+The cell prints the weights after each of the first eight steps. The weights change on step 4 and on step 8.
+
+```elixir
+optimizer =
+  Polaris.Optimizers.sgd(learning_rate: 0.1)
+  |> Polaris.Updates.accumulate_gradients(3)
+
+{init_fn, update_fn} = optimizer
+
+{_params, _state, history} =
+  Enum.reduce(1..8, {params, init_fn.(params), []}, fn step, {params, state, history} ->
+    {params, state} = Fit.step(params, state, x, y, update_fn)
+    {params, state, [{step, Nx.to_flat_list(params["w"])} | history]}
+  end)
+
+Enum.reverse(history)
+```
+
+The state of this optimizer has an extra first element. It holds the sum of the gradients and the number of steps so far.
+
+## A custom stateless transformation
+
+A stateless transformation does not keep a state between steps. To make one, call `Polaris.Updates.stateless/2`.
+
+The function takes an optional parent and a function with two arguments, the updates and the parameters. The function returns the new updates. Write the function with `defn`, so it works with any Nx compiler.
+
+The next cell defines `drop_small/2`. It sets each update to zero when the absolute value of the update is less than a limit. The helper `map_updates/2` applies a function to each tensor in the updates.
+
+```elixir
+defmodule MyUpdates do
+  import Nx.Defn
+
+  def drop_small(combinator \\ Polaris.Updates.identity(), limit) do
+    Polaris.Updates.stateless(combinator, &apply_drop_small(&1, &2, limit))
+  end
+
+  defnp apply_drop_small(updates, _params, limit) do
+    map_updates(updates, fn u -> Nx.select(Nx.abs(u) < limit, 0.0, u) end)
+  end
+
+  deftransformp map_updates(updates, fun) do
+    Nx.Defn.Composite.traverse(updates, fun)
+  end
+end
+```
+
+## A custom stateful transformation
+
+A stateful transformation keeps a state between steps. To make one, call `Polaris.Updates.stateful/3`.
+
+The function takes an optional parent and two functions:
+
+* The first function takes the parameters. It returns the initial state of the transformation.
+* The second function takes the updates, the state, and the parameters. It returns the new updates and the new state.
+
+The next cell adds a transformation that divides each update by the square root of the step count. The state of the transformation is a map with one key, `:count`.
+
+```elixir
+defmodule MyUpdates.Stateful do
+  import Nx.Defn
+
+  def scale_by_inverse_sqrt(combinator \\ Polaris.Updates.identity()) do
+    Polaris.Updates.stateful(combinator, &init_count/1, &apply_inverse_sqrt/3)
+  end
+
+  defnp init_count(_params) do
+    %{count: Nx.tensor(1.0)}
+  end
+
+  defnp apply_inverse_sqrt(updates, %{count: count}, _params) do
+    updates = map_updates(updates, fn u -> u / Nx.sqrt(count) end)
+    {updates, %{count: count + 1.0}}
+  end
+
+  deftransformp map_updates(updates, fun) do
+    Nx.Defn.Composite.traverse(updates, fun)
+  end
+end
+```
+
+Use both new transformations in a chain with Adam.
+
+```elixir
+optimizer =
+  Polaris.Updates.scale_by_adam()
+  |> MyUpdates.drop_small(1.0e-6)
+  |> MyUpdates.Stateful.scale_by_inverse_sqrt()
+  |> Polaris.Updates.scale(-0.3)
+
+{trained, state} = Fit.train(optimizer, params, x, y, 300)
+{Fit.loss(trained, x, y), trained["w"]}
+```
+
+The state shows that the new transformation counted the steps. The count starts at `1.0` and grows by `1.0` in each step. The element of the count is the first element of the tuple, because it is the last stateful transformation in the chain. The transformations `drop_small/2` and `scale/2` are stateless, so they add no element.
+
+```elixir
+elem(state, 0)
+```
