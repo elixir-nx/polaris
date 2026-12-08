@@ -54,6 +54,14 @@ defmodule Polaris.MixProject do
       source_ref: "v#{@version}",
       # logo: "logo.png",
       source_url: @source_url,
+      extras: [
+        "guides/polaris_without_axon.livemd",
+        "guides/compose_updates_and_schedules.livemd",
+        "guides/polaris_with_axon.livemd"
+      ],
+      groups_for_extras: [
+        Guides: Path.wildcard("guides/*.livemd")
+      ],
       before_closing_body_tag: &before_closing_body_tag/1
     ]
   end

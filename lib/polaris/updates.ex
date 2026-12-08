@@ -21,10 +21,14 @@ defmodule Polaris.Updates do
   optimizer in `Polaris.Optimizers` is implemented as:
 
       def adam(opts \\ []) do
-        opts
-        |> Polaris.Updates.scale_by_adam()
-        |> Polaris.Updates.scale(-opts[:learning_rate])
+        {learning_rate, opts} = Keyword.pop(opts, :learning_rate, 1.0e-3)
+
+        Polaris.Updates.scale_by_adam(opts)
+        |> Polaris.Updates.scale_by_state(-learning_rate)
       end
+
+  The function in `Polaris.Optimizers` also accepts a schedule as the
+  learning rate. This example uses only a number.
 
   Updates are maps of updates, often associated with parameters of
   the same names. Using `Polaris.Updates.apply_updates/3` will merge updates
@@ -51,21 +55,30 @@ defmodule Polaris.Updates do
   This is what allows the anonymous functions returned by `Polaris.Updates`
   to be used inside `defn`.
 
-  `stateful/3` represents a stateful update and follows the same pattern:
+  `stateful/3` represents a stateful update and follows the same pattern.
+  The first function takes the parameters and returns the initial state.
+  The second function takes the updates, the state, and the parameters.
+  It returns the new updates and the new state:
 
-      def my_stateful_update(updates) do
-        Polaris.Updates.stateful(updates, &init_my_update/1, &apply_my_update/2)
-      end
+      defmodule MyUpdates do
+        import Nx.Defn
 
-      defnp init_my_update(params) do
-        state = zeros_like(params, type: :f32)
-        %{state: state}
-      end
+        def scale_by_count(combinator \\ Polaris.Updates.identity()) do
+          Polaris.Updates.stateful(combinator, &init_count/1, &apply_count/3)
+        end
 
-      defnp apply_my_update(updates, state) do
-        new_state = deep_new(state, fn v -> Nx.add(v, 0.01) end)
-        updates = deep_merge(updates, state, fn g, z -> Nx.multiply(g, z) end)
-        {updates, %{state: new_state}}
+        defnp init_count(_params) do
+          %{count: Nx.tensor(1.0)}
+        end
+
+        defnp apply_count(updates, %{count: count}, _params) do
+          updates = map_updates(updates, fn u -> u / count end)
+          {updates, %{count: count + 1.0}}
+        end
+
+        deftransformp map_updates(updates, fun) do
+          Nx.Defn.Composite.traverse(updates, fun)
+        end
       end
 
   State associated with individual parameters should have keys that match the
@@ -944,17 +957,16 @@ defmodule Polaris.Updates do
 
     max_steps = opts[:steps]
 
-    if Nx.greater_equal(step, max_steps) do
-      updates = deep_new(updates, &Nx.divide(&1, step))
-      {updates, new_parent_state} = parent_apply_fn.(updates, parent_state, params)
+    new_gradient_state = deep_merge(updates, gradient_state, &Nx.add/2)
+    new_step = Nx.add(step, 1)
+
+    if Nx.greater_equal(new_step, max_steps) do
+      mean_updates = deep_new(new_gradient_state, &Nx.divide(&1, new_step))
+      {updates, new_parent_state} = parent_apply_fn.(mean_updates, parent_state, params)
       new_this_state = %{gradient_state: zeros_like(params), step: Nx.tensor(0)}
       {updates, tuple_insert_at(new_parent_state, 0, new_this_state)}
     else
-      new_this_state = %{
-        gradient_state: deep_merge(updates, gradient_state, &Nx.add/2),
-        step: Nx.add(step, 1)
-      }
-
+      new_this_state = %{gradient_state: new_gradient_state, step: new_step}
       {zeros_like(updates), tuple_insert_at(parent_state, 0, new_this_state)}
     end
   end

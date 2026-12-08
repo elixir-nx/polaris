@@ -1,0 +1,117 @@
+# Polaris with Axon
+
+```elixir
+Mix.install([
+  {:nx, "~> 1.0"},
+  {:polaris, "~> 0.2"},
+  {:axon, "~> 0.9"}
+])
+```
+
+## Introduction
+
+Axon uses Polaris for all its optimizers. The function `Axon.Loop.trainer/3` takes the name of an optimizer or an optimizer tuple from Polaris. This guide shows three ways to give an optimizer to a training loop.
+
+The guide [Polaris without Axon](polaris_without_axon.livemd) explains the optimizer tuple `{init_fn, update_fn}`. The guide [Compose updates and schedules](compose_updates_and_schedules.livemd) explains how to build a new optimizer.
+
+## The model and the data
+
+The model has one dense layer. The data comes from a linear function with the weights `1.0`, `2.0`, and `3.0`, plus a bias of `0.5`. The data has eight batches of 32 rows.
+
+```elixir
+key = Nx.Random.key(42)
+{x, _key} = Nx.Random.uniform(key, shape: {256, 3})
+y = x |> Nx.dot(Nx.tensor([[1.0], [2.0], [3.0]])) |> Nx.add(0.5)
+
+data =
+  Enum.zip(
+    x |> Nx.to_batched(32) |> Enum.to_list(),
+    y |> Nx.to_batched(32) |> Enum.to_list()
+  )
+
+model = Axon.input("x", shape: {nil, 3}) |> Axon.dense(1)
+```
+
+The function `mean_error` measures the mean squared error of a trained model on the data. The cells below use it to compare the optimizers.
+
+The function `Axon.Loop.run/4` returns the final loop state. The model state of the trained model is in the key `:model_state` of the step state.
+
+```elixir
+mean_error = fn model_state ->
+  model
+  |> Axon.predict(model_state, x)
+  |> Nx.subtract(y)
+  |> Nx.pow(2)
+  |> Nx.mean()
+  |> Nx.to_number()
+end
+```
+
+## An optimizer from Polaris
+
+Make an optimizer with a function from `Polaris.Optimizers`. Give the optimizer to `Axon.Loop.trainer/3` as the third argument.
+
+The loss function is `:mean_squared_error`. The option `epochs: 20` makes the loop go over the data 20 times.
+
+```elixir
+optimizer = Polaris.Optimizers.adam(learning_rate: 0.1)
+
+%Axon.Loop.State{step_state: %{model_state: model_state}} =
+  model
+  |> Axon.Loop.trainer(:mean_squared_error, optimizer)
+  |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 20)
+
+mean_error.(model_state)
+```
+
+Axon also accepts the name of an optimizer as an atom. In this case, Axon calls the function from `Polaris.Optimizers` with no options. The optimizer uses its default learning rate.
+
+The default learning rate of `adam/1` is `1.0e-3`. This value is small for this data, so the error stays large after 20 epochs.
+
+```elixir
+%Axon.Loop.State{step_state: %{model_state: model_state}} =
+  model
+  |> Axon.Loop.trainer(:mean_squared_error, :adam)
+  |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 20)
+
+mean_error.(model_state)
+```
+
+## A schedule for the learning rate
+
+The value of `:learning_rate` can be a schedule from `Polaris.Schedules`. The optimizer calls the schedule once for each batch. The step count of the schedule is the number of batches, not the number of epochs.
+
+The data has eight batches and the loop runs 20 epochs. The loop makes 160 updates, so the schedule uses `decay_steps: 160`.
+
+```elixir
+schedule = Polaris.Schedules.cosine_decay(0.1, decay_steps: 160)
+optimizer = Polaris.Optimizers.adam(learning_rate: schedule)
+
+%Axon.Loop.State{step_state: %{model_state: model_state}} =
+  model
+  |> Axon.Loop.trainer(:mean_squared_error, optimizer)
+  |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 20)
+
+mean_error.(model_state)
+```
+
+## A custom optimizer
+
+An optimizer from `Polaris.Updates` is also an optimizer tuple. Axon accepts it in the same way as an optimizer from `Polaris.Optimizers`.
+
+The next cell makes an optimizer with gradient clipping, Adam, and a schedule. The learning rate is part of the chain, so the last transformation multiplies the update by `-1.0`.
+
+```elixir
+optimizer =
+  Polaris.Updates.clip_by_global_norm(max_norm: 1.0)
+  |> Polaris.Updates.scale_by_adam()
+  |> Polaris.Updates.scale_by_schedule(Polaris.Schedules.cosine_decay(0.1, decay_steps: 160))
+  |> Polaris.Updates.scale(-1.0)
+
+%Axon.Loop.State{step_state: %{model_state: model_state}} =
+  model
+  |> Axon.Loop.trainer(:mean_squared_error, optimizer)
+  |> Axon.Loop.run(data, Axon.ModelState.empty(), epochs: 20)
+
+mean_error.(model_state)
+```
