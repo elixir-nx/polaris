@@ -21,10 +21,14 @@ defmodule Polaris.Updates do
   optimizer in `Polaris.Optimizers` is implemented as:
 
       def adam(opts \\ []) do
-        opts
-        |> Polaris.Updates.scale_by_adam()
-        |> Polaris.Updates.scale(-opts[:learning_rate])
+        {learning_rate, opts} = Keyword.pop(opts, :learning_rate, 1.0e-3)
+
+        Polaris.Updates.scale_by_adam(opts)
+        |> Polaris.Updates.scale_by_state(-learning_rate)
       end
+
+  The function in `Polaris.Optimizers` also accepts a schedule as the
+  learning rate. This example uses only a number.
 
   Updates are maps of updates, often associated with parameters of
   the same names. Using `Polaris.Updates.apply_updates/3` will merge updates

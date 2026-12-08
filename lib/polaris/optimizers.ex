@@ -19,8 +19,8 @@ defmodule Polaris.Optimizers do
   ## Example
 
   Consider the following usage of the Adam optimizer in a basic
-  update function (assuming `objective` and the `dataset` are
-  defined elsewhere):
+  update function (assuming that `objective`, `inputs`, and `targets`
+  are defined elsewhere):
 
       defmodule Learning do
 
@@ -37,8 +37,9 @@ defmodule Polaris.Optimizers do
         end
       end
 
-      {model_params, _key} = Nx.Random.uniform(key, shape: {784, 10})
-      {init_fn, update_fn} = Polaris.Optimizers.adam(0.005)
+      key = Nx.Random.key(42)
+      {params, _key} = Nx.Random.uniform(key, shape: {784, 10})
+      {init_fn, update_fn} = Polaris.Optimizers.adam(learning_rate: 0.005)
 
       optimizer_state =
         Learning.init(params, init_fn)
