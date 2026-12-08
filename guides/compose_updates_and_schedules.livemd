@@ -127,9 +127,11 @@ Fit.loss(trained, x, y)
 
 The function `Polaris.Updates.accumulate_gradients/2` wraps an optimizer. It adds the gradients of several steps before it changes the parameters. This gives the effect of a larger batch.
 
-The function takes an optimizer and a number of steps. In the next cell, the number of steps is `3`. For the first three calls, the update is zero and the parameters do not change. The fourth call applies the mean of the first three gradients.
+The function takes an optimizer and a number of steps. In the next cell, the number of steps is `3`. For the first two calls, the update is zero and the parameters do not change. The third call applies the mean of the three gradients.
 
-The cell prints the weights after each of the first eight steps. The weights change on step 4 and on step 8.
+After the third call, the cycle starts again. Calls 4 and 5 give an update of zero. Call 6 applies the mean of the gradients of calls 4, 5, and 6.
+
+The next cell prints the weights and the step count of the accumulator after each of nine calls. The weights change on calls 3, 6, and 9. The step count goes back to zero on these calls.
 
 ```elixir
 optimizer =
@@ -139,15 +141,16 @@ optimizer =
 {init_fn, update_fn} = optimizer
 
 {_params, _state, history} =
-  Enum.reduce(1..8, {params, init_fn.(params), []}, fn step, {params, state, history} ->
+  Enum.reduce(1..9, {params, init_fn.(params), []}, fn call, {params, state, history} ->
     {params, state} = Fit.step(params, state, x, y, update_fn)
-    {params, state, [{step, Nx.to_flat_list(params["w"])} | history]}
+    accumulator_steps = Nx.to_number(elem(state, 0).step)
+    {params, state, [{call, accumulator_steps, Nx.to_flat_list(params["w"])} | history]}
   end)
 
 Enum.reverse(history)
 ```
 
-The state of this optimizer has an extra first element. It holds the sum of the gradients and the number of steps so far.
+The state of this optimizer has an extra first element. It holds the sum of the gradients since the last update. It also holds the number of steps since the last update.
 
 ## A custom stateless transformation
 
