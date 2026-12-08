@@ -1,14 +1,13 @@
 # Polaris
 
-Numerical definitions for creating and using first-order optimization techniques based on the [Optax](https://github.com/deepmind/optax) library.
+Polaris is a library of first-order optimizers for Nx. It uses the ideas of the [Optax](https://github.com/google-deepmind/optax) library.
 
-Here is a non-exhaustive list of supported optimizers:
+Polaris has these optimizers:
 
 * Adabelief
 * Adagrad
 * Adam
 * Adamw
-* Fromage
 * Lamb
 * Noisy SGD
 * Radam
@@ -18,20 +17,40 @@ Here is a non-exhaustive list of supported optimizers:
 
 ## Installation
 
-If [available in Hex](https://hex.pm/docs/publish), the package can be installed
-by adding `polaris` to your list of dependencies in `mix.exs`:
+Add `polaris` to the list of dependencies in `mix.exs`:
 
 ```elixir
 def deps do
   [
-    {:polaris, "~> 0.1"}
+    {:polaris, "~> 0.2"}
   ]
 end
 ```
 
-Documentation can be generated with [ExDoc](https://github.com/elixir-lang/ex_doc)
-and published on [HexDocs](https://hexdocs.pm). Once published, the docs can
-be found at <https://hexdocs.pm/polaris>.
+## Example
+
+An optimizer is a tuple of two functions, `{init_fn, update_fn}`. The function `init_fn` makes the state of the optimizer. The function `update_fn` uses the gradients to make the updates.
+
+```elixir
+params = %{"w" => Nx.tensor([1.0, 2.0])}
+gradients = %{"w" => Nx.tensor([0.1, -0.2])}
+
+{init_fn, update_fn} = Polaris.Optimizers.adam(learning_rate: 0.01)
+
+state = init_fn.(params)
+{updates, _state} = update_fn.(gradients, state, params)
+
+# Outside of `defn`, `apply_updates/3` needs an empty map as the third argument.
+Polaris.Updates.apply_updates(params, updates, %{})
+```
+
+## Documentation
+
+The documentation is on [HexDocs](https://hexdocs.pm/polaris). These guides show how to use Polaris:
+
+* [Polaris without Axon](https://hexdocs.pm/polaris/polaris_without_axon.html)
+* [Compose updates and schedules](https://hexdocs.pm/polaris/compose_updates_and_schedules.html)
+* [Polaris with Axon](https://hexdocs.pm/polaris/polaris_with_axon.html)
 
 ## License
 
