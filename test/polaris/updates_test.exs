@@ -995,9 +995,9 @@ defmodule Polaris.UpdatesTest do
       updates = %{a: Nx.tensor([0.64641294, 0.19990149, 0.54263212])}
       state = init_fn.(params)
 
-      expected_a = Nx.tensor([0.9999934, 0.99999326, 0.9999933])
+      expected_a = Nx.tensor([1.1111037, 1.1111037, 1.1111037])
       expected_next_mu_a = Nx.tensor([0.0646413, 0.01999015, 0.05426321])
-      expected_next_nu_a = Nx.tensor([4.1784969e-04, 3.9960611e-05, 2.9444962e-04])
+      expected_next_nu_a = Nx.tensor([3.3845828e-04, 3.2368094e-05, 2.3850420e-04])
       expected_next_count = Nx.tensor(1)
 
       assert {new_updates, new_state} = update_fn.(updates, state, params)
@@ -1031,12 +1031,12 @@ defmodule Polaris.UpdatesTest do
 
       state = init_fn.(params)
 
-      expected_b = Nx.tensor([0.9999933, 0.9999933, 0.99999326])
-      expected_e = Nx.tensor([[0.9999934, 0.99999326, 0.9999933]])
+      expected_b = Nx.tensor([1.1111038, 1.1111038, 1.1111037])
+      expected_e = Nx.tensor([[1.1111035, 1.1111038, 1.1111037]])
       expected_next_mu_b = Nx.tensor([0.01545642, 0.00333871, 0.04724191])
       expected_next_mu_e = Nx.tensor([[0.07635298, 0.08603302, 0.02275851]])
-      expected_next_nu_b = Nx.tensor([2.3890085e-05, 1.1146991e-06, 2.2317980e-04])
-      expected_next_nu_e = Nx.tensor([[5.8297772e-04, 7.4016815e-04, 5.1794988e-05]])
+      expected_next_nu_b = Nx.tensor([1.9350968e-05, 9.0290627e-07, 1.8077565e-04])
+      expected_next_nu_e = Nx.tensor([[4.7221201e-04, 5.9953617e-04, 4.1953943e-05]])
       expected_next_count = Nx.tensor(1)
 
       assert {new_updates, new_state} = update_fn.(updates, state, params)
@@ -1072,12 +1072,12 @@ defmodule Polaris.UpdatesTest do
 
       state = init_fn.(params)
 
-      expected_b = Nx.tensor([0.9999933, 0.9999933, 0.99999326])
-      expected_e = Nx.tensor([[0.9999934, 0.99999326, 0.9999933]])
+      expected_b = Nx.tensor([1.1111038, 1.1111038, 1.1111037])
+      expected_e = Nx.tensor([[1.1111035, 1.1111038, 1.1111037]])
       expected_next_mu_b = Nx.tensor([0.01545642, 0.00333871, 0.04724191])
       expected_next_mu_e = Nx.tensor([[0.07635298, 0.08603302, 0.02275851]])
-      expected_next_nu_b = Nx.tensor([2.3890085e-05, 1.1146991e-06, 2.2317980e-04])
-      expected_next_nu_e = Nx.tensor([[5.8297772e-04, 7.4016815e-04, 5.1794988e-05]])
+      expected_next_nu_b = Nx.tensor([1.9350968e-05, 9.0290627e-07, 1.8077565e-04])
+      expected_next_nu_e = Nx.tensor([[4.7221201e-04, 5.9953617e-04, 4.1953943e-05]])
       expected_next_count = Nx.tensor(1)
 
       assert {new_updates, new_state} = update_fn.(updates, state, params)
@@ -1092,6 +1092,32 @@ defmodule Polaris.UpdatesTest do
       assert_all_close(actual_next_nu_b, expected_next_nu_b)
       assert_all_close(actual_next_nu_e, expected_next_nu_e)
       assert_equal(actual_next_count, expected_next_count)
+    end
+
+    test "uses the prediction error for the second moment over several steps" do
+      assert {init_fn, update_fn} = scale_by_belief()
+      params = %{a: Nx.tensor([1.0, 2.0, 3.0])}
+      state = init_fn.(params)
+
+      {new_updates, new_state} =
+        Enum.reduce(
+          [[0.5, -1.0, 2.0], [0.1, 0.3, -0.4], [-0.7, 0.2, 0.9]],
+          {nil, state},
+          fn g, {_, state} -> update_fn.(%{a: Nx.tensor(g)}, state, params) end
+        )
+
+      # Reference values from optax 0.2.6 scale_by_belief(eps=0.0, eps_root=1e-16)
+      expected_a = Nx.tensor([-0.1604878, -0.21800311, 0.69054765])
+      expected_next_mu_a = Nx.tensor([-0.0205, -0.03399999, 0.21599999])
+      expected_next_nu_a = Nx.tensor([6.6584e-04, 9.9261e-04, 3.99269e-03])
+
+      assert %{a: actual_a} = new_updates
+      assert {%{mu: %{a: actual_next_mu_a}, nu: %{a: actual_next_nu_a}, count: count}} = new_state
+
+      assert_all_close(actual_a, expected_a)
+      assert_all_close(actual_next_mu_a, expected_next_mu_a)
+      assert_all_close(actual_next_nu_a, expected_next_nu_a)
+      assert_equal(count, Nx.tensor(3))
     end
   end
 

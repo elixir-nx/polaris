@@ -354,7 +354,8 @@ defmodule Polaris.Updates do
     eps_root = opts[:eps_root]
 
     mu = update_moment(x, mu, b1, 1)
-    nu = update_moment(x, nu, b2, 2)
+    prediction_error = deep_merge(x, mu, fn g, m -> g - m end)
+    nu = update_moment(prediction_error, nu, b2, 2)
 
     mu_hat = bias_correction(mu, b1, count + 1)
     nu_hat = bias_correction(nu, b2, count + 1)
