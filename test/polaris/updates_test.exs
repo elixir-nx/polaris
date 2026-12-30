@@ -1119,6 +1119,24 @@ defmodule Polaris.UpdatesTest do
       assert_all_close(actual_next_nu_a, expected_next_nu_a)
       assert_equal(count, Nx.tensor(3))
     end
+
+    test "adds eps_root to the second moment before bias correction" do
+      {init_fn, update_fn} = scale_by_belief()
+      params = %{a: Nx.tensor([1.0])}
+      gradient = %{a: Nx.tensor([1.0e-8])}
+
+      {first, state} = update_fn.(gradient, init_fn.(params), params)
+      {second, next_state} = update_fn.(gradient, state, params)
+
+      # Reference values follow optax 0.2.6 scale_by_belief(eps=0.0, eps_root=1e-16).
+      # The default absolute tolerance would accept any second moment this small.
+      assert {%{nu: %{a: nu}}} = state
+      assert {%{nu: %{a: next_nu}}} = next_state
+      assert_all_close(nu, Nx.tensor([1.00081e-16]), atol: 0.0, rtol: 1.0e-5)
+      assert_all_close(next_nu, Nx.tensor([2.0004653e-16]), atol: 0.0, rtol: 1.0e-5)
+      assert_all_close(first.a, Nx.tensor([0.03160977]), atol: 0.0, rtol: 1.0e-5)
+      assert_all_close(second.a, Nx.tensor([0.031610873]), atol: 0.0, rtol: 1.0e-5)
+    end
   end
 
   describe "scale_by_radam" do
