@@ -354,12 +354,16 @@ defmodule Polaris.Updates do
     eps_root = opts[:eps_root]
 
     mu = update_moment(x, mu, b1, 1)
-    nu = update_moment(x, nu, b2, 2)
+    prediction_error = deep_merge(x, mu, fn g, m -> g - m end)
+    nu = update_moment(prediction_error, nu, b2, 2)
+    # As in Optax, eps_root is part of the stored second moment, so it is
+    # bias-corrected too.
+    nu = deep_new(nu, fn t -> t + eps_root end)
 
     mu_hat = bias_correction(mu, b1, count + 1)
     nu_hat = bias_correction(nu, b2, count + 1)
 
-    x = deep_merge(mu_hat, nu_hat, fn z, t -> 1 / (Nx.sqrt(t + eps_root) + eps) * z end)
+    x = deep_merge(mu_hat, nu_hat, fn z, t -> 1 / (Nx.sqrt(t) + eps) * z end)
 
     {x, %{mu: mu, nu: nu, count: count + 1}}
   end
